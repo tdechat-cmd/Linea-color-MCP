@@ -95,7 +95,7 @@ dash.calc('precosteo', { inputs: ['consumos_det', 'insumos_det', 'catalogo'], ti
   }
 
   // Solapas
-  const tabs = { comercial: 'tab-comercial', precosteo: 'tab-precosteo' };
+  const tabs = { comercial: 'tab-comercial', precosteo: 'tab-precosteo', cashflow: 'tab-cashflow' };
   function show(name) {
     if (!tabs[name]) name = 'comercial';
     Object.entries(tabs).forEach(([k, id]) => document.querySelectorAll('#' + id).forEach((s) => { s.hidden = k !== name; }));
@@ -103,7 +103,7 @@ dash.calc('precosteo', { inputs: ['consumos_det', 'insumos_det', 'catalogo'], ti
     dash.setLink(name);
   }
   document.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => show(b.dataset.tab)));
-  show((location.hash || '').replace('#', '') === 'precosteo' ? 'precosteo' : 'comercial');
+  show((location.hash || '').replace('#', '') || 'comercial');
   window.addEventListener('beforeprint', () => Object.values(tabs).forEach((id) => document.querySelectorAll('#' + id).forEach((s) => { s.hidden = false; })));
   window.addEventListener('afterprint', () => show(document.querySelector('[data-tab].lc-on') ? document.querySelector('[data-tab].lc-on').dataset.tab : 'comercial'));
 

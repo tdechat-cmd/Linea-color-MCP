@@ -12,6 +12,11 @@
     paridad: () => '/api/paridad',
     insumos: () => '/api/insumos',
     consumos: () => '/api/consumos',
+    compromisos: () => '/api/compromisos',
+    eventos: () => '/api/compromiso-eventos',
+    ingresos: () => '/api/ingresos',
+    caja: () => '/api/caja',
+    ventas_cf: () => { const h = todayAR(); return '/api/ventas?desde=' + new Date(Date.parse(h) - 70 * 864e5).toISOString().slice(0, 10) + '&hasta=' + h; },
   };
 
   async function getJson(url, opts) {
