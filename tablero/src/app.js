@@ -298,6 +298,171 @@ export async function mountTablero(parent, env = process.env) {
     res.json({ ok: true });
   }));
 
+
+  // ---------- Cashflow ----------
+  const CATS = ["prestamo", "financiero", "impuestos", "sueldos", "materia_prima", "proveedores", "logistica", "servicios", "otro"];
+  const PRIOS = ["alta", "media", "baja"];
+  const isDate = (v) => typeof v === "string" && DATE.test(v);
+  const bad = (msg) => { const e = new Error(msg); e.status = 400; return e; };
+  function cleanCompromiso(b, prev = {}) {
+    const concepto = String(b?.concepto ?? prev.concepto ?? "").trim().slice(0, 140);
+    if (!concepto) throw bad("Falta el concepto");
+    const monto = b?.monto !== undefined ? Number(b.monto) : Number(prev.monto ?? 0);
+    if (!Number.isFinite(monto) || monto < 0) throw bad("Monto inválido");
+    const venc = b?.vencimiento !== undefined ? (b.vencimiento === "" || b.vencimiento === null ? null : b.vencimiento) : (prev.vencimiento ?? null);
+    if (venc !== null && !isDate(venc)) throw bad("Fecha inválida");
+    return {
+      concepto, monto, vencimiento: venc,
+      acreedor: String(b?.acreedor ?? prev.acreedor ?? "").trim().slice(0, 80),
+      categoria: CATS.includes(b?.categoria) ? b.categoria : (prev.categoria || "otro"),
+      prioridad: PRIOS.includes(b?.prioridad) ? b.prioridad : (prev.prioridad || "media"),
+      negociable: b?.negociable !== undefined ? !!b.negociable : !!prev.negociable,
+      notas: String(b?.notas ?? prev.notas ?? "").slice(0, 1000),
+    };
+  }
+  async function evento(client, id, accion, detalle, usuario) {
+    await client.query("INSERT INTO compromiso_eventos (compromiso_id, accion, detalle, usuario) VALUES ($1,$2,$3,$4)", [id, accion, detalle, usuario]);
+  }
+  const { randomUUID } = await import("node:crypto");
+
+  api.get("/compromisos", wrap(async (_req, res) => res.json({ rows: await db.listCompromisos() })));
+  api.get("/compromiso-eventos", wrap(async (_req, res) => res.json({ rows: (await db.listEventos()).map((e) => ({ ...e, fecha: new Date(e.fecha).toISOString() })) })));
+  api.post("/compromisos", edit, wrap(async (req, res) => {
+    const c = cleanCompromiso(req.body);
+    const repetir = Math.min(36, Math.max(1, Number(req.body?.repetir_meses) || 1));
+    const client = await db.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const ids = [];
+      for (let i = 0; i < repetir; i++) {
+        let venc = c.vencimiento;
+        if (venc && i > 0) { const d = new Date(venc + "T12:00:00Z"); const day = d.getUTCDate(); d.setUTCDate(1); d.setUTCMonth(d.getUTCMonth() + i); const last = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate(); d.setUTCDate(Math.min(day, last)); venc = d.toISOString().slice(0, 10); }
+        const id = randomUUID();
+        await client.query(`INSERT INTO compromisos (id, concepto, acreedor, categoria, monto, vencimiento, vencimiento_original, prioridad, negociable, notas, origen)
+          VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,'manual')`, [id, repetir > 1 ? `${c.concepto} (${i + 1}/${repetir})` : c.concepto, c.acreedor, c.categoria, c.monto, venc, c.prioridad, c.negociable, c.notas]);
+        await evento(client, id, "alta", { monto: c.monto, vencimiento: venc }, req.user.email);
+        ids.push(id);
+      }
+      await client.query("COMMIT");
+      res.json({ ids });
+    } catch (e) { await client.query("ROLLBACK"); throw e; } finally { client.release(); }
+  }));
+  api.put("/compromisos/:id", edit, checkId, wrap(async (req, res) => {
+    const prev = await db.getCompromiso(req.params.id);
+    if (!prev) return res.status(404).json({ error: "No existe" });
+    const c = cleanCompromiso(req.body, prev);
+    const client = await db.pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query(`UPDATE compromisos SET concepto=$2, acreedor=$3, categoria=$4, monto=$5, vencimiento=$6, prioridad=$7, negociable=$8, notas=$9,
+        vencimiento_original = COALESCE(vencimiento_original, $6), actualizado=now() WHERE id=$1`,
+        [prev.id, c.concepto, c.acreedor, c.categoria, c.monto, c.vencimiento, c.prioridad, c.negociable, c.notas]);
+      const cambios = {};
+      for (const k of ["concepto", "acreedor", "categoria", "monto", "vencimiento", "prioridad", "negociable", "notas"]) if (String(prev[k]) !== String(c[k])) cambios[k] = { antes: prev[k], despues: c[k] };
+      if (Object.keys(cambios).length) await evento(client, prev.id, "edicion", cambios, req.user.email);
+      await client.query("COMMIT");
+    } catch (e) { await client.query("ROLLBACK"); throw e; } finally { client.release(); }
+    res.json(await db.getCompromiso(prev.id));
+  }));
+  api.delete("/compromisos/:id", edit, checkId, wrap(async (req, res) => {
+    await db.q("DELETE FROM compromiso_eventos WHERE compromiso_id = $1", [req.params.id]);
+    await db.q("DELETE FROM compromisos WHERE id = $1", [req.params.id]);
+    res.json({ ok: true });
+  }));
+  api.post("/compromisos/:id/accion", edit, checkId, wrap(async (req, res) => {
+    const c = await db.getCompromiso(req.params.id);
+    if (!c) return res.status(404).json({ error: "No existe" });
+    const b = req.body || {};
+    const tipo = b.tipo;
+    const client = await db.pool.connect();
+    try {
+      await client.query("BEGIN");
+      if (tipo === "pagar") {
+        const monto = b.monto === undefined || b.monto === "" ? c.saldo : Number(b.monto);
+        if (!(monto > 0)) throw bad("Monto inválido");
+        const fecha = isDate(b.fecha) ? b.fecha : todayAR();
+        const nuevoPagado = c.pagado + monto;
+        const estado = nuevoPagado >= c.monto - 0.5 ? "pagado" : c.estado === "pagado" ? "pendiente" : c.estado;
+        await client.query("UPDATE compromisos SET pagado=$2, estado=$3, medio=$4, actualizado=now() WHERE id=$1", [c.id, nuevoPagado, estado, String(b.medio || c.medio || "").slice(0, 40)]);
+        await evento(client, c.id, "pago", { monto, fecha, medio: b.medio || "", nota: b.nota || "", parcial: estado !== "pagado" }, req.user.email);
+      } else if (tipo === "comprometer") {
+        if (!isDate(b.fecha)) throw bad("Falta la fecha de pago comprometida");
+        await client.query("UPDATE compromisos SET estado='comprometido', fecha_compromiso=$2, medio=$3, actualizado=now() WHERE id=$1", [c.id, b.fecha, String(b.medio || "").slice(0, 40)]);
+        await evento(client, c.id, "compromiso", { fecha: b.fecha, medio: b.medio || "", nota: b.nota || "" }, req.user.email);
+      } else if (tipo === "negociar") {
+        if (!isDate(b.nueva_fecha)) throw bad("Falta la nueva fecha");
+        const nuevoMonto = b.nuevo_monto === undefined || b.nuevo_monto === "" ? c.monto : Number(b.nuevo_monto);
+        if (!(nuevoMonto >= 0)) throw bad("Monto inválido");
+        await client.query(`UPDATE compromisos SET estado='negociado', vencimiento=$2, monto=$3, fecha_compromiso=NULL,
+          vencimiento_original = COALESCE(vencimiento_original, vencimiento), actualizado=now() WHERE id=$1`, [c.id, b.nueva_fecha, nuevoMonto]);
+        await evento(client, c.id, "negociacion", { de: c.vencimiento, a: b.nueva_fecha, monto_antes: c.monto, monto_despues: nuevoMonto, nota: b.nota || "" }, req.user.email);
+      } else if (tipo === "refinanciar") {
+        const cuotas = Math.round(Number(b.cuotas));
+        if (!(cuotas >= 1 && cuotas <= 60)) throw bad("Cantidad de cuotas inválida");
+        if (!isDate(b.primera_fecha)) throw bad("Falta la fecha de la primera cuota");
+        const recargo = Number(b.recargo_pct) || 0;
+        const cadaDias = Math.max(7, Math.round(Number(b.cada_dias) || 30));
+        const total = c.saldo * (1 + recargo / 100);
+        const cuota = Math.round((total / cuotas) * 100) / 100;
+        await client.query("UPDATE compromisos SET estado='refinanciado', actualizado=now() WHERE id=$1", [c.id]);
+        const hijos = [];
+        for (let i = 0; i < cuotas; i++) {
+          const d = new Date(b.primera_fecha + "T12:00:00Z");
+          if (cadaDias === 30) { const day = d.getUTCDate(); d.setUTCDate(1); d.setUTCMonth(d.getUTCMonth() + i); const last = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate(); d.setUTCDate(Math.min(day, last)); }
+          else d.setUTCDate(d.getUTCDate() + i * cadaDias);
+          const venc = d.toISOString().slice(0, 10);
+          const id = randomUUID();
+          await client.query(`INSERT INTO compromisos (id, concepto, acreedor, categoria, monto, vencimiento, vencimiento_original, prioridad, negociable, notas, origen, referencia, padre_id)
+            VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,'refinanciacion',$10,$11)`,
+            [id, `${c.concepto} · refinanciado ${i + 1}/${cuotas}`, c.acreedor, c.categoria, cuota, venc, c.prioridad, false, `Refinanciación de ${c.concepto}`, c.referencia, c.id]);
+          await evento(client, id, "alta", { origen: "refinanciacion", padre: c.id }, req.user.email);
+          hijos.push({ id, venc, cuota });
+        }
+        await evento(client, c.id, "refinanciacion", { cuotas, primera_fecha: b.primera_fecha, cada_dias: cadaDias, recargo_pct: recargo, saldo: c.saldo, total, cuota, nota: b.nota || "" }, req.user.email);
+      } else if (tipo === "reabrir") {
+        await client.query("UPDATE compromisos SET estado='pendiente', fecha_compromiso=NULL, actualizado=now() WHERE id=$1", [c.id]);
+        await evento(client, c.id, "reapertura", { estado_anterior: c.estado, nota: b.nota || "" }, req.user.email);
+      } else throw bad("Acción desconocida");
+      await client.query("COMMIT");
+    } catch (e) { await client.query("ROLLBACK"); throw e; } finally { client.release(); }
+    res.json(await db.getCompromiso(c.id));
+  }));
+
+  const TIPOS_ING = ["mercadolibre", "mayorista", "tiendanube_extra", "prestamo", "otro"];
+  function cleanIngreso(b) {
+    const concepto = String(b?.concepto || "").trim().slice(0, 140);
+    const monto = Number(b?.monto);
+    if (!concepto) throw bad("Falta el concepto");
+    if (!(monto > 0)) throw bad("Monto inválido");
+    if (!isDate(b?.fecha)) throw bad("Fecha inválida");
+    return { concepto, monto, fecha: b.fecha, tipo: TIPOS_ING.includes(b?.tipo) ? b.tipo : "otro", notas: String(b?.notas || "").slice(0, 500) };
+  }
+  api.get("/ingresos", wrap(async (_req, res) => res.json({ rows: await db.listIngresos() })));
+  api.post("/ingresos", edit, wrap(async (req, res) => {
+    const i = cleanIngreso(req.body);
+    const repetir = Math.min(26, Math.max(1, Number(req.body?.repetir_semanas) || 1));
+    const ids = [];
+    for (let k = 0; k < repetir; k++) {
+      const d = new Date(i.fecha + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() + 7 * k);
+      ids.push((await db.putIngreso(null, { ...i, fecha: d.toISOString().slice(0, 10), concepto: repetir > 1 ? `${i.concepto} (${k + 1}/${repetir})` : i.concepto })).id);
+    }
+    res.json({ ids });
+  }));
+  api.put("/ingresos/:id", edit, checkId, wrap(async (req, res) => res.json(await db.putIngreso(req.params.id, cleanIngreso(req.body)))));
+  api.delete("/ingresos/:id", edit, checkId, wrap(async (req, res) => { await db.deleteIngreso(req.params.id); res.json({ ok: true }); }));
+
+  const CAJA_KEYS = ["saldo_inicial", "dias_acreditacion", "comision_pct", "factor_venta", "colchon"];
+  api.get("/caja", wrap(async (_req, res) => res.json({ rows: [{ id: "caja", ...(await db.getConfig("caja")) }] })));
+  api.put("/caja", edit, wrap(async (req, res) => {
+    const prev = (await db.getConfig("caja")) || {};
+    const next = {};
+    for (const k of CAJA_KEYS) next[k] = numOr(req.body?.[k], prev[k] ?? 0);
+    next.dias_acreditacion = Math.max(0, Math.min(60, Math.round(next.dias_acreditacion)));
+    next.fecha_saldo = isDate(req.body?.fecha_saldo) ? req.body.fecha_saldo : (prev.fecha_saldo || todayAR());
+    await db.setConfig("caja", next);
+    res.json({ ok: true });
+  }));
+
   app.use("/api", api);
   app.use((err, _req, res, _next) => {
     const status = err.status && (err.status < 500 || err.status === 503) ? err.status : 500;

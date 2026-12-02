@@ -93,6 +93,7 @@
   <nav class="lc-tabs" role="tablist" aria-label="Solapas">
     <button type="button" role="tab" data-tab="comercial" class="lc-on" aria-selected="true">Comercial</button>
     <button type="button" role="tab" data-tab="precosteo" aria-selected="false">Precosteo</button>
+    <button type="button" role="tab" data-tab="cashflow" aria-selected="false">Cashflow</button>
   </nav>
   <div id="tab-comercial" class="lc-tab">
   <header id="resumen">
@@ -324,6 +325,132 @@
         <span class="lc-muted lc-neg" id="lp-i-usado" hidden>Ese insumo está en uso: quitá primero sus consumos.</span>
       </form>
     </section>
+  </div>
+
+  <div id="tab-cashflow" class="lc-tab" hidden>
+    <style>
+      .cf-alerta:empty { display: none; }
+      .cf-alerta { margin: 0; padding: var(--cds-pad-md) var(--cds-pad-md) var(--cds-pad-md) 28px; background: var(--color-panel); border: 1px solid var(--color-warn); border-radius: var(--cds-radius); font-size: var(--cds-font-size-body); line-height: 1.5; }
+      .cf-row { cursor: pointer; }
+      .cf-row:hover td { background: var(--color-bg); }
+      .cf-concepto { font-weight: var(--cds-font-weight-medium); }
+      .lc-chip.p-alta { color: var(--color-bad); border-color: var(--color-bad); }
+      .lc-chip.p-media { color: var(--color-warn); border-color: var(--color-warn); }
+      .lc-chip.e-pagado, .lc-chip.e-comprometido { color: var(--color-ok); border-color: var(--color-ok); }
+      .lc-chip.e-negociado { color: var(--lc-c1); border-color: var(--lc-c1); }
+      .lc-chip.e-refinanciado { color: var(--lc-c3); border-color: var(--lc-c3); }
+      dialog.cf-dlg { border: 1px solid var(--color-border-line); border-radius: 14px; padding: 0; width: min(720px, 96vw); max-height: 92vh; background: var(--color-panel); color: var(--color-fg); }
+      dialog.cf-dlg::backdrop { background: rgba(0,0,0,.35); }
+      .cf-dlg-in { padding: 20px; display: flex; flex-direction: column; gap: 14px; }
+      .cf-dlg-x { position: sticky; top: 0; float: right; margin: 10px 10px 0 0; }
+      .cf-ficha-head h2 { font-family: var(--font-anthropic-serif); font-weight: 400; font-size: 24px; margin: 0 0 6px; }
+      .cf-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+      .cf-datos { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
+      .cf-dato { font-size: 17px; font-variant-numeric: tabular-nums; }
+      .cf-sug { border-left: 3px solid var(--lc-c1); padding: 6px 10px; background: var(--color-bg); border-radius: 0 8px 8px 0; font-size: 14px; }
+      .cf-dlg h3 { font-size: 15px; margin: 6px 0 0; }
+      .cf-acc { display: flex; flex-wrap: wrap; gap: 6px; }
+      .cf-acc .lc-on { background: var(--color-fg); color: var(--color-bg); border-color: var(--color-fg); }
+      .cf-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; }
+      .cf-f { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--color-fg-muted); }
+      .cf-f input, .cf-f textarea { font: inherit; color: var(--color-fg); background: var(--color-bg); border: 1px solid var(--color-border-line); border-radius: 8px; padding: 7px 9px; }
+      .cf-check { flex-direction: row; align-items: center; gap: 8px; }
+      .cf-wide { grid-column: 1 / -1; }
+      .cf-hist { margin: 0; padding-left: 18px; font-size: 13.5px; line-height: 1.6; }
+      body.rol-lector .cf-edit { display: none !important; }
+    </style>
+
+    <header id="cf-head">
+      <p class="lc-lead">Caja de hoy <b data-draw="cf-k" data-field="saldo_inicial">—</b>. Pagando todo en fecha, el saldo más bajo de las próximas 13 semanas es <b data-draw="cf-k" data-field="minimo_venc" data-sign="1">—</b> (semana del <b data-draw="cf-k" data-field="semana_min_venc" data-fmt="text">—</b>). Con el plan sugerido, <b data-draw="cf-k" data-field="minimo_sug" data-sign="1">—</b>.</p>
+    </header>
+    <ul class="cf-alerta" data-draw="cf-alerta"></ul>
+
+    <section class="lc-kpis">
+      <div class="lc-card lc-kpi"><div class="lc-lab">Caja hoy</div><div class="lc-val dash-skeleton" data-draw="cf-k" data-field="saldo_inicial">—</div><div class="lc-sub">Colchón mínimo <span data-draw="cf-k" data-field="colchon">—</span></div></div>
+      <div class="lc-card lc-kpi"><div class="lc-lab">Cobranza proyectada (13 sem.)</div><div class="lc-val dash-skeleton" data-draw="cf-k" data-field="cobranza_tn">—</div><div class="lc-sub">Tiendanube neta de comisión · otros <span data-draw="cf-k" data-field="otros_ingresos">—</span></div></div>
+      <div class="lc-card lc-kpi"><div class="lc-lab">Compromisos (13 sem.)</div><div class="lc-val dash-skeleton" data-draw="cf-k" data-field="compromisos_13s">—</div><div class="lc-sub">Después: <span data-draw="cf-k" data-field="fuera_horizonte">—</span></div></div>
+      <div class="lc-card lc-kpi"><div class="lc-lab">Saldo mínimo con plan sugerido</div><div class="lc-val dash-skeleton" data-draw="cf-k" data-field="minimo_sug" data-sign="1">—</div><div class="lc-sub">Semana del <span data-draw="cf-k" data-field="semana_min_sug" data-fmt="text">—</span></div></div>
+    </section>
+
+    <section id="cf-grafico" class="lc-card">
+      <h2>Caja semana a semana</h2>
+      <p class="lc-sub2">La línea azul es el saldo con el plan sugerido; la roja punteada, pagando todo en fecha. La línea naranja es el colchón mínimo.</p>
+      <div class="lc-legend lc-legend-wrap"><span><span class="lc-sw" style="background:var(--lc-c4)"></span>Ingresos</span><span><span class="lc-sw" style="background:var(--lc-c2)"></span>Pagos sugeridos</span><span><span class="lc-sw lc-line" style="background:var(--lc-c1)"></span>Saldo sugerido</span><span><span class="lc-sw lc-line" style="background:var(--color-bad)"></span>Saldo pagando en fecha</span></div>
+      <div class="lc-chart dash-skeleton" data-draw="cf-chart"></div>
+      <details class="lc-more"><summary>Ver tabla semanal</summary>
+        <div class="lc-scroll"><table class="lc-table">
+          <thead><tr><th>Semana</th><th class="n">Cobranza TN</th><th class="n">Otros ingresos</th><th class="n">Pagos en fecha</th><th class="n">Saldo en fecha</th><th class="n">Pagos sugeridos</th><th class="n">Saldo sugerido</th></tr></thead>
+          <tbody data-draw="cf-semanas"></tbody>
+        </table></div>
+      </details>
+    </section>
+
+    <section id="cf-compromisos" class="lc-card">
+      <div class="lc-head">
+        <h2>Compromisos y cronograma de pagos</h2>
+        <div class="lc-bar">
+          <label>Ver
+            <select class="dash-select" id="cf-filtro" aria-label="Filtro de compromisos">
+              <option value="horizonte">Pendientes próximas 13 semanas</option>
+              <option value="activos">Todos los pendientes (incluye 2027-2028)</option>
+              <option value="semana">Vencen esta semana o antes</option>
+              <option value="negociar">A negociar o refinanciar</option>
+              <option value="sinfecha">Sin fecha</option>
+              <option value="cerrados">Pagados y refinanciados</option>
+              <option value="todos">Todos</option>
+            </select>
+          </label>
+          <button class="lc-btn lc-primary cf-edit" id="cf-nuevo" type="button">+ Nuevo compromiso</button>
+        </div>
+      </div>
+      <p class="lc-sub2">Tocá un compromiso para abrir su ficha y elegir si se paga, se compromete, se refinancia o se negocia el plazo.</p>
+      <div class="lc-scroll"><table class="lc-table">
+        <thead><tr><th>Vence</th><th>Concepto</th><th>Importancia</th><th class="n">Saldo</th><th>Estado</th><th>Sugerido</th></tr></thead>
+        <tbody data-draw="cf-items"></tbody>
+      </table></div>
+    </section>
+
+    <section id="cf-ing" class="lc-card">
+      <h2>Otros ingresos esperados</h2>
+      <p class="lc-sub2">Mercado Libre, mayoristas u otras cobranzas que no salen de Tiendanube.</p>
+      <div class="lc-scroll"><table class="lc-table"><thead><tr><th>Fecha</th><th>Concepto</th><th class="n">Monto</th><th></th></tr></thead><tbody data-draw="cf-ingresos"></tbody></table></div>
+      <form class="cf-grid cf-edit" id="cf-ing-form" style="margin-top: var(--cds-gap-md)" onsubmit="return false">
+        <label class="cf-f">Concepto<input name="concepto" maxlength="140"></label>
+        <label class="cf-f">Tipo<select name="tipo" class="dash-select"><option value="mercadolibre">Mercado Libre</option><option value="mayorista">Mayorista</option><option value="prestamo">Préstamo / fondeo</option><option value="otro">Otro</option></select></label>
+        <label class="cf-f">Fecha<input name="fecha" type="date"></label>
+        <label class="cf-f">Monto ($)<input name="monto" type="number" step="0.01" min="0"></label>
+        <label class="cf-f">Repetir semanas<input name="repetir_semanas" type="number" min="1" max="26" value="1"></label>
+      </form>
+      <div class="lc-bar cf-edit" style="margin-top: var(--cds-gap-sm)"><button class="lc-btn lc-primary" id="cf-ing-ok" type="button">Agregar ingreso</button><span class="lc-muted" id="cf-ing-msg" hidden></span></div>
+    </section>
+
+    <details id="cf-supuestos" class="lc-card">
+      <summary><h2>Caja y supuestos (editar)</h2></summary>
+      <p class="lc-muted">La cobranza de Tiendanube se proyecta con la venta diaria promedio de los últimos 28 días, corrida por los días de acreditación y neta de comisión.</p>
+      <form class="cf-grid" id="cf-caja" onsubmit="return false">
+        <label class="cf-f">Saldo de caja y bancos ($)<input name="saldo_inicial" type="number" step="0.01"></label>
+        <label class="cf-f">Fecha del saldo<input name="fecha_saldo" type="date"></label>
+        <label class="cf-f">Días de acreditación de Tiendanube<input name="dias_acreditacion" type="number" min="0" max="60"></label>
+        <label class="cf-f">Comisión de cobro (%)<input name="comision_pct" type="number" step="0.1" min="0"></label>
+        <label class="cf-f">Factor de venta (1 = igual que el último mes)<input name="factor_venta" type="number" step="0.05" min="0"></label>
+        <label class="cf-f">Colchón mínimo de caja ($)<input name="colchon" type="number" step="1000" min="0"></label>
+      </form>
+      <div class="lc-bar cf-edit" style="margin-top: var(--cds-gap-sm)"><button class="lc-btn lc-primary" id="cf-caja-guardar" type="button">Guardar</button><span class="lc-muted" id="cf-caja-msg" hidden></span></div>
+    </details>
+
+    <details class="lc-more"><summary>Cómo arma el plan sugerido</summary>
+      <ul class="lc-muted">
+        <li>Semana a semana suma la caja, la cobranza proyectada y los otros ingresos.</li>
+        <li>Primero paga lo que no se puede mover: cuotas de préstamos, impuestos y moratoria, sueldos, deudas financieras y los pagos ya comprometidos.</li>
+        <li>Después paga el resto en fecha mientras la caja quede por encima del colchón. Si no alcanza, corre los pagos más flexibles (importancia baja, negociables) hasta 6 semanas, los de importancia media hasta 2 a 4 y los de alta hasta 1 o 2.</li>
+        <li>Lo que no entra en las 13 semanas queda marcado para refinanciar o negociar.</li>
+      </ul>
+    </details>
+
+    <dialog id="cf-ficha" class="cf-dlg">
+      <button class="lc-btn cf-dlg-x" id="cf-ficha-cerrar" type="button" aria-label="Cerrar">✕</button>
+      <div class="cf-dlg-in" id="cf-ficha-body"></div>
+    </dialog>
   </div>
 </div>
 
@@ -592,6 +719,7 @@
   });
 </script>
 <script src="charts.js"></script>
+<script src="cashflow.js"></script>
 
 </div>
 </body>
